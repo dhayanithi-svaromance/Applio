@@ -72,14 +72,26 @@ class RMVPE:
         # wrong-pitch-class frames, using half the true pitch so every drive
         # stays in the model's trained register.
         ceil = float(self.high_register["f0_ceil"])
-        guide = self._half_speed_guide(x, len(normal), thred)
+        guide = self._slow_guide(x, len(normal), thred, 2)
+        # The half-speed pass has a blind spot of its own: on some instrument
+        # timbres (measured on bansuri samples at 1109-1319 Hz) it returns f/4,
+        # so both passes agree on the wrong octave and nothing is corrected. A
+        # quarter-speed pass reads those notes correctly. It is consulted only
+        # where the half-speed guide merely agrees with the normal pass and the
+        # doubled pitch would be >= 1000 Hz, so it can never touch frames below
+        # the register where stock rmvpe is trustworthy.
+        nv = normal > 0
+        agree_half = nv & (self._cents(normal, guide) < gate)
+        deep = agree_half & (2.0 * normal >= 1000.0)
+        if np.any(deep):
+            guide4 = self._slow_guide(x, len(normal), thred, 4)
+            override = deep & (self._cents(2.0 * normal, guide4) < gate)
+            guide = np.where(override, guide4, guide)
         out = normal.copy()
-        nv, gv = normal > 0, guide > 0
+        gv = guide > 0
         both = nv & gv
-        c_keep = np.full(len(normal), 1e9)
-        c_double = np.full(len(normal), 1e9)
-        c_keep[both] = np.abs(1200.0 * np.log2(normal[both] / guide[both]))
-        c_double[both] = np.abs(1200.0 * np.log2(2.0 * normal[both] / guide[both]))
+        c_keep = self._cents(normal, guide)
+        c_double = self._cents(2.0 * normal, guide)
         agree = both & (c_keep < gate)
         cand_dbl = both & ~agree & (c_double < gate)
         if self.high_register["mode"] == "fold":
@@ -96,16 +108,27 @@ class RMVPE:
         out[filled] = guide[filled]
         return out
 
-    def _half_speed_guide(self, x, n_target, thred):
+    @staticmethod
+    def _cents(a, b):
+        # |cents| between two f0 arrays; 1e9 where either side is unvoiced
+        out = np.full(len(a), 1e9)
+        ok = (a > 0) & (b > 0)
+        out[ok] = np.abs(1200.0 * np.log2(a[ok] / b[ok]))
+        return out
+
+    def _slow_guide(self, x, n_target, thred, factor):
+        # rmvpe pass on audio slowed down `factor` times (resampled up and
+        # relabelled at the original rate), mapped back to the normal frame
+        # grid and multiplied by `factor` to recover the original pitch.
         y = np.asarray(x, dtype=np.float32)
         y2 = librosa.resample(
             y,
             orig_sr=self.sample_rate,
-            target_sr=2 * self.sample_rate,
+            target_sr=factor * self.sample_rate,
             res_type="soxr_vhq",
         )
         f0h = self.model.infer_from_audio(y2, thred=thred)
-        pos = np.arange(n_target) * 2.0
+        pos = np.arange(n_target) * float(factor)
         j0 = np.minimum(np.floor(pos).astype(int), len(f0h) - 1)
         j1 = np.minimum(j0 + 1, len(f0h) - 1)
         w = pos - np.floor(pos)
@@ -114,7 +137,7 @@ class RMVPE:
         lg0 = np.log2(np.where(f0h[j0] > 0, f0h[j0], 1.0))
         lg1 = np.log2(np.where(f0h[j1] > 0, f0h[j1], 1.0))
         lg = (1 - w) * lg0 + w * lg1
-        return np.where(voiced, 2.0 ** (lg + 1.0), 0.0)
+        return np.where(voiced, 2.0 ** (lg + np.log2(factor)), 0.0)
 
 
 class CREPE:
