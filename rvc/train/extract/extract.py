@@ -45,6 +45,7 @@ class FeatureInput:
             # octave-folded labels). Only relevant when the corrector is
             # enabled in assets/config.json.
             high_register = load_high_register_settings()
+            high_register["enabled"] = True
             high_register["mode"] = "true_pitch"
             self.model = RMVPE(
                 device=self.device,
