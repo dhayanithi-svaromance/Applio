@@ -31,8 +31,14 @@ else:
 
     for name in listdir_res:
         file_path = os.path.join(feature_dir, name)
-        phone = np.load(file_path)
-        npys.append(phone)
+        try:
+            phone = np.load(file_path)
+            if phone.ndim == 2 and phone.shape[1] == 768:
+                npys.append(phone)
+            else:
+                print(f"Warning: skipping malformed feature file {name} with shape {phone.shape}")
+        except Exception as e:
+            print(f"Warning: skipping unreadable/corrupted feature file {name}: {e}")
 
     if not npys:
         print(
