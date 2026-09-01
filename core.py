@@ -14,6 +14,20 @@ sys.path.append(now_dir)
 current_script_directory = os.path.dirname(os.path.realpath(__file__))
 logs_path = os.path.join(current_script_directory, "logs")
 
+# The CLI must self-heal the runtime config the same way app.py does. Without
+# this, a fresh clone has no assets/config.json (it is gitignored), so
+# load_high_register_settings() falls back to enabled=False and every note
+# above ~1040 Hz is rendered an octave flat - with no error.
+import shutil
+
+_CONFIG_PATH = os.path.join(current_script_directory, "assets", "config.json")
+_CONFIG_TEMPLATE_PATH = os.path.join(
+    current_script_directory, "assets", "config_template.json"
+)
+if not os.path.exists(_CONFIG_PATH) and os.path.exists(_CONFIG_TEMPLATE_PATH):
+    print("Config file not found. Creating fresh from template.")
+    shutil.copy(_CONFIG_TEMPLATE_PATH, _CONFIG_PATH)
+
 from rvc.lib.tools.analyzer import analyze_audio
 from rvc.lib.tools.launch_tensorboard import launch_tensorboard_pipeline
 from rvc.lib.tools.model_download import model_download_pipeline

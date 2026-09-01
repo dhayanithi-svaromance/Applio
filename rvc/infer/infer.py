@@ -340,7 +340,9 @@ class VoiceConverter:
                 **kwargs,
             )
 
-        sf.write(audio_output_path, audio_opt, self.tgt_sr, format="WAV")
+        sf.write(
+            audio_output_path, audio_opt, self.tgt_sr, format="WAV", subtype="PCM_24"
+        )
         output_path_format = audio_output_path.replace(
             ".wav", f".{export_format.lower()}"
         )
@@ -377,6 +379,8 @@ class VoiceConverter:
                 pid_file.write(str(pid))
             start_time = time.time()
             print(f"Converting audio batch '{audio_input_paths}'...")
+            # batch-infer used to fail at the write, AFTER doing all the work
+            os.makedirs(audio_output_path, exist_ok=True)
             audio_files = [
                 f
                 for f in os.listdir(audio_input_paths)
