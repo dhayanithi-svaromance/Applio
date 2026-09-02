@@ -340,8 +340,11 @@ class VoiceConverter:
                 **kwargs,
             )
 
+        # audio_opt is float32 all the way through the pipeline, so FLOAT is a
+        # lossless write; PCM_24 would quantise at the very last step. Change to
+        # "PCM_24" if a downstream tool cannot read 32-bit float WAV.
         sf.write(
-            audio_output_path, audio_opt, self.tgt_sr, format="WAV", subtype="PCM_24"
+            audio_output_path, audio_opt, self.tgt_sr, format="WAV", subtype="FLOAT"
         )
         output_path_format = audio_output_path.replace(
             ".wav", f".{export_format.lower()}"
