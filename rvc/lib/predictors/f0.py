@@ -17,7 +17,7 @@ HIGH_REGISTER_DEFAULTS = {
     # further octave-down pass and is required for instruments that play
     # above rmvpe's 2005 Hz grid - violin reaches E7 at 2637 Hz, where the
     # x2 guide itself reads f/2 and the correction silently fails.
-    "guide_max_factor": 4,
+    "guide_max_factor": 4,   # 8 or 16 to reach above rmvpe's 2005 Hz grid
 }
 
 
@@ -75,26 +75,37 @@ class RMVPE:
         via x8). Per frame we take the largest group of guides that agree with
         each other, which rejects a pass that has fallen an octave."""
         n = len(normal)
-        factors = [2, 4]
-        if int(self.high_register.get("guide_max_factor", 4)) >= 8:
-            factors.append(8)
+        cap = int(self.high_register.get("guide_max_factor", 4))
+        factors = [f for f in (2, 4, 8, 16) if f <= cap]
         guides = [self._slow_guide(x, n, thred, f) for f in factors]
-        G = np.vstack(guides)                       # (passes, frames)
-        pos = G > 0
-        safe = np.where(pos, G, 1.0)
-        # pairwise agreement between passes, per frame
+        G = np.vstack(guides)
+
+        # A guide is only believable if it is a HARMONIC RELATIVE of the normal
+        # pass: rmvpe's errors are f/2, f/3 and f/4, so a valid correction is
+        # 1x, 2x, 3x or 4x what the normal pass said. Anything else is the slowed
+        # pass having locked onto noise - which is exactly what happens low down,
+        # where slowing a 65 Hz note by 8 puts it at 8 Hz, under rmvpe's floor,
+        # and two bad passes can then agree with each other on nonsense.
+        nv = normal > 0
+        ratio = np.where(nv & (G > 0), G / np.where(nv, np.maximum(normal, 1e-9), 1.0), 0.0)
+        ok = np.zeros_like(G, dtype=bool)
+        for mult in (1.0, 2.0, 3.0, 4.0):
+            ok |= (ratio > 0) & (np.abs(1200.0 * np.log2(np.where(ratio > 0, ratio, 1.0) / mult)) < gate)
+
+        # among the believable guides, take the largest group that agree
+        out = np.zeros(n, dtype=float)
+        Gm = np.where(ok, G, 0.0)
+        pos = Gm > 0
+        safe = np.where(pos, Gm, 1.0)
         cents = np.abs(1200.0 * np.log2(safe[:, None, :] / safe[None, :, :]))
         agree = (cents < gate) & pos[:, None, :] & pos[None, :, :]
-        counts = agree.sum(axis=1)                  # (passes, frames)
+        counts = agree.sum(axis=1)
         pick = np.argmax(counts, axis=0)
-        sel = agree[pick, :, np.arange(n)].T        # (passes, frames) mask of the winning group
+        idx = np.arange(n)
+        sel = agree[pick, :, idx].T
         tot = sel.sum(axis=0)
-        out = np.where(tot > 0, (np.where(sel, G, 0.0).sum(axis=0)) / np.maximum(tot, 1), 0.0)
-        # frames where only one pass was voiced still deserve that value
-        lone = (tot == 0) & pos.any(axis=0)
-        if np.any(lone):
-            first = np.argmax(pos, axis=0)
-            out[lone] = G[first[lone], np.where(lone)[0]]
+        good = tot > 0
+        out[good] = (np.where(sel, Gm, 0.0).sum(axis=0)[good]) / tot[good]
         return out
 
     def _fix_high_register(self, x, normal, thred, gate=150.0):
