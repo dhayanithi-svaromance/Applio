@@ -11,8 +11,11 @@ i18n = I18nAuto()
 config_file = os.path.join(now_dir, "assets", "config.json")
 
 # Keep in sync with HIGH_REGISTER_DEFAULTS in rvc/lib/predictors/f0.py
-DEFAULTS = {"enabled": False, "mode": "true_pitch", "f0_ceil": 1250}
+DEFAULTS = {"enabled": False, "mode": "true_pitch", "f0_ceil": 1250, "guide_max_factor": 4}
 MODES = ["true_pitch", "fold"]
+# How far down the audio may be slowed to read a note. 4 covers up to ~2 kHz
+# (rmvpe's own grid limit); 8 and 16 reach C7 and C8. Deeper costs extraction time.
+GUIDE_FACTORS = [4, 8, 16]
 F0_CEIL_RANGE = (1000, 5000)
 
 
@@ -30,17 +33,27 @@ def load_config_high_register():
         )
     except (TypeError, ValueError):
         settings["f0_ceil"] = DEFAULTS["f0_ceil"]
+    try:
+        settings["guide_max_factor"] = int(settings["guide_max_factor"])
+        if settings["guide_max_factor"] not in GUIDE_FACTORS:
+            settings["guide_max_factor"] = DEFAULTS["guide_max_factor"]
+    except (TypeError, ValueError, KeyError):
+        settings["guide_max_factor"] = DEFAULTS["guide_max_factor"]
     settings["enabled"] = bool(settings["enabled"])
     return settings
 
 
-def save_config_high_register(enabled, mode, f0_ceil):
+def save_config_high_register(enabled, mode, f0_ceil, guide_max_factor):
     with open(config_file, "r", encoding="utf8") as f:
         cfg = json.load(f)
     cfg["rmvpe_high_register"] = {
         "enabled": bool(enabled),
         "mode": mode if mode in MODES else DEFAULTS["mode"],
         "f0_ceil": float(f0_ceil),
+        # must be written back too - omitting it silently reset the range
+        "guide_max_factor": int(guide_max_factor)
+        if int(guide_max_factor) in GUIDE_FACTORS
+        else DEFAULTS["guide_max_factor"],
     }
     with open(config_file, "w", encoding="utf8") as f:
         json.dump(cfg, f, indent=2)
