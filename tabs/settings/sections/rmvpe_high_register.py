@@ -13,7 +13,7 @@ config_file = os.path.join(now_dir, "assets", "config.json")
 # Keep in sync with HIGH_REGISTER_DEFAULTS in rvc/lib/predictors/f0.py
 DEFAULTS = {"enabled": False, "mode": "true_pitch", "f0_ceil": 1250}
 MODES = ["true_pitch", "fold"]
-F0_CEIL_RANGE = (1000, 2000)
+F0_CEIL_RANGE = (1000, 5000)
 
 
 def load_config_high_register():

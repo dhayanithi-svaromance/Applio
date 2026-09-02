@@ -8,7 +8,17 @@ from rvc.lib.predictors.RMVPE import RMVPE0Predictor
 
 # Defaults for the "rmvpe_high_register" section of assets/config.json
 # (edited from the Settings tab; see assets/config_template.json).
-HIGH_REGISTER_DEFAULTS = {"enabled": False, "mode": "true_pitch", "f0_ceil": 1250.0}
+HIGH_REGISTER_DEFAULTS = {
+    "enabled": False,
+    "mode": "true_pitch",
+    "f0_ceil": 1250.0,
+    # Highest slow-guide factor to consult. 4 keeps the original two-pass
+    # behaviour (usable to ~2 kHz, enough for voice and flute). 8 adds a
+    # further octave-down pass and is required for instruments that play
+    # above rmvpe's 2005 Hz grid - violin reaches E7 at 2637 Hz, where the
+    # x2 guide itself reads f/2 and the correction silently fails.
+    "guide_max_factor": 4,
+}
 
 
 def load_high_register_settings():
@@ -55,6 +65,38 @@ class RMVPE:
             f0 = self._fix_high_register(x, f0, filter_radius)
         return f0
 
+    def _wide_guides(self, x, normal, thred, gate=150.0):
+        """Consensus across several octave-down passes.
+
+        rmvpe's own pitch grid ends at 2005 Hz, so for a note above that every
+        pass that still lands above the grid reads a sub-harmonic. Slowing the
+        audio by 4x or 8x brings such a note back into the register where rmvpe
+        is accurate (measured: 2637 Hz reads to 1 cent via the x4 pass, 3951 Hz
+        via x8). Per frame we take the largest group of guides that agree with
+        each other, which rejects a pass that has fallen an octave."""
+        n = len(normal)
+        factors = [2, 4]
+        if int(self.high_register.get("guide_max_factor", 4)) >= 8:
+            factors.append(8)
+        guides = [self._slow_guide(x, n, thred, f) for f in factors]
+        G = np.vstack(guides)                       # (passes, frames)
+        pos = G > 0
+        safe = np.where(pos, G, 1.0)
+        # pairwise agreement between passes, per frame
+        cents = np.abs(1200.0 * np.log2(safe[:, None, :] / safe[None, :, :]))
+        agree = (cents < gate) & pos[:, None, :] & pos[None, :, :]
+        counts = agree.sum(axis=1)                  # (passes, frames)
+        pick = np.argmax(counts, axis=0)
+        sel = agree[pick, :, np.arange(n)].T        # (passes, frames) mask of the winning group
+        tot = sel.sum(axis=0)
+        out = np.where(tot > 0, (np.where(sel, G, 0.0).sum(axis=0)) / np.maximum(tot, 1), 0.0)
+        # frames where only one pass was voiced still deserve that value
+        lone = (tot == 0) & pos.any(axis=0)
+        if np.any(lone):
+            first = np.argmax(pos, axis=0)
+            out[lone] = G[first[lone], np.where(lone)[0]]
+        return out
+
     def _fix_high_register(self, x, normal, thred, gate=150.0):
         # rmvpe.pt cannot track fundamentals above ~1040 Hz: its training data
         # (vocal pitch corpora) tops out near C6, so for higher notes the
@@ -70,7 +112,12 @@ class RMVPE:
         # wrong-pitch-class frames, using half the true pitch so every drive
         # stays in the model's trained register.
         ceil = float(self.high_register["f0_ceil"])
-        guide = self._slow_guide(x, len(normal), thred, 2)
+        wide = int(self.high_register.get("guide_max_factor", 4)) >= 8
+        guide = (
+            self._wide_guides(x, normal, thred, gate)
+            if wide
+            else self._slow_guide(x, len(normal), thred, 2)
+        )
         # The half-speed pass has a blind spot of its own: on some instrument
         # timbres (measured on bansuri samples at 1109-1319 Hz) it returns f/4,
         # so both passes agree on the wrong octave and nothing is corrected. A
@@ -81,7 +128,7 @@ class RMVPE:
         nv = normal > 0
         agree_half = nv & (self._cents(normal, guide) < gate)
         deep = agree_half & (2.0 * normal >= 1000.0)
-        if np.any(deep):
+        if np.any(deep) and not wide:
             guide4 = self._slow_guide(x, len(normal), thred, 4)
             override = deep & (self._cents(2.0 * normal, guide4) < gate)
             guide = np.where(override, guide4, guide)
