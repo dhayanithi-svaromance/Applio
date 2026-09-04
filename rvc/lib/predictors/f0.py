@@ -17,7 +17,19 @@ HIGH_REGISTER_DEFAULTS = {
     # further octave-down pass and is required for instruments that play
     # above rmvpe's 2005 Hz grid - violin reaches E7 at 2637 Hz, where the
     # x2 guide itself reads f/2 and the correction silently fails.
-    "guide_max_factor": 4,   # 8 or 16 to reach above rmvpe's 2005 Hz grid
+    "guide_max_factor": 4,  # 8 or 16 to reach above rmvpe's 2005 Hz grid
+    # --- low-register corrector (AI Council v3); acts only below low_stock_max ---
+    "low_enabled": False,
+    "low_ceil": 150.0,
+    "low_stock_max": 262.0,
+    "low_replace_max": 65.0,
+    "low_gate": 150.0,
+    "low_fill_min_run": 8,
+    "low_fill_min_run_anchorless": 15,
+    "low_fill_rms_db": -12.0,
+    "low_comb_abs": 10000.0,
+    "low_stability_cents": 40.0,
+    "low_solo_max": 65.0,
 }
 
 
@@ -33,6 +45,29 @@ def load_high_register_settings():
     except (FileNotFoundError, json.JSONDecodeError):
         pass
     return settings
+
+
+import scipy.signal as _sps
+
+
+def _contiguous_runs(mask):
+    runs, start = [], None
+    for i, v in enumerate(mask):
+        if v and start is None:
+            start = i
+        if not v and start is not None:
+            runs.append((start, i))
+            start = None
+    if start is not None:
+        runs.append((start, len(mask)))
+    return runs
+
+
+def _frame_rms(x, n, hop, win=320):
+    yp = np.pad(np.asarray(x, np.float64), (0, win))
+    return np.sqrt(
+        np.array([np.mean(yp[i * hop : i * hop + win] ** 2) for i in range(n)]) + 1e-12
+    )
 
 
 class RMVPE:
@@ -63,6 +98,8 @@ class RMVPE:
         f0 = self.model.infer_from_audio(x, thred=filter_radius)
         if self.high_register["enabled"]:
             f0 = self._fix_high_register(x, f0, filter_radius)
+        if self.high_register.get("low_enabled", False):
+            f0 = self._fix_low_register(x, f0, filter_radius)
         return f0
 
     def _wide_guides(self, x, normal, thred, gate=150.0):
@@ -87,10 +124,14 @@ class RMVPE:
         # where slowing a 65 Hz note by 8 puts it at 8 Hz, under rmvpe's floor,
         # and two bad passes can then agree with each other on nonsense.
         nv = normal > 0
-        ratio = np.where(nv & (G > 0), G / np.where(nv, np.maximum(normal, 1e-9), 1.0), 0.0)
+        ratio = np.where(
+            nv & (G > 0), G / np.where(nv, np.maximum(normal, 1e-9), 1.0), 0.0
+        )
         ok = np.zeros_like(G, dtype=bool)
         for mult in (1.0, 2.0, 3.0, 4.0):
-            ok |= (ratio > 0) & (np.abs(1200.0 * np.log2(np.where(ratio > 0, ratio, 1.0) / mult)) < gate)
+            ok |= (ratio > 0) & (
+                np.abs(1200.0 * np.log2(np.where(ratio > 0, ratio, 1.0) / mult)) < gate
+            )
 
         # among the believable guides, take the largest group that agree
         out = np.zeros(n, dtype=float)
@@ -180,7 +221,7 @@ class RMVPE:
         y2 = librosa.resample(
             y,
             orig_sr=self.sample_rate,
-            target_sr=factor * self.sample_rate,
+            target_sr=int(round(factor * self.sample_rate)),
             res_type="soxr_vhq",
         )
         f0h = self.model.infer_from_audio(y2, thred=thred)
@@ -195,6 +236,138 @@ class RMVPE:
         lg = (1 - w) * lg0 + w * lg1
         return np.where(voiced, 2.0 ** (lg + np.log2(factor)), 0.0)
 
+    def _guide_stable(self, g):
+        d = np.full(len(g), np.inf)
+        ok = (g[1:] > 0) & (g[:-1] > 0)
+        d[1:][ok] = np.abs(1200.0 * np.log2(g[1:][ok] / g[:-1][ok]))
+        med = _sps.medfilt(np.where(np.isfinite(d), d, 1e6), 5)
+        return (g > 0) & (med < float(self.high_register["low_stability_cents"]))
+
+    def _comb_abs(self, x, i0, i1, g_med):
+        # harmonic-comb score of the ORIGINAL audio at candidate pitch g_med,
+        # relative to the spectral floor. Real periodic low tones score >4.6e5,
+        # every measured noise trap <1.7e3.
+        if g_med <= 0:
+            return 0.0
+        sr, hop = self.sample_rate, self.hop_size
+        need = int(max(0.25, 8.0 / g_med) * sr)
+        c = (i0 + i1) // 2 * hop
+        a, b = max(0, c - need // 2), min(len(x), c + need // 2)
+        if b - a < need:
+            a, b = max(0, b - need), min(len(x), a + need)
+        seg = np.asarray(x[a:b], np.float64)
+        if len(seg) < need:
+            return 0.0
+        seg = seg * np.hanning(len(seg))
+        nfft = 4 * (1 << int(np.ceil(np.log2(len(seg)))))
+        S = np.abs(np.fft.rfft(seg, nfft))
+        fr = np.fft.rfftfreq(nfft, 1 / sr)
+
+        def bp(f):
+            i = (fr > 0.97 * f) & (fr < 1.03 * f)
+            return float(S[i].max()) if i.any() else 0.0
+
+        score = sum(bp(k * g_med) for k in range(1, 7))
+        floor = float(np.median(S[(fr > 25) & (fr < 2000)])) + 1e-12
+        return score / floor
+
+    def _comb_contrast(self, x, i0, i1, g_med, f_med, div):
+        # for octave-LOWERING writes on voiced frames: does the original audio
+        # carry the sub-slot series of g_med not explained by f_med?
+        if g_med <= 0 or f_med <= 0:
+            return False
+        sr, hop = self.sample_rate, self.hop_size
+        need = int(max(0.15, 8.0 / g_med) * sr)
+        c = (i0 + i1) // 2 * hop
+        a, b = max(0, c - need // 2), min(len(x), c + need // 2)
+        if b - a < need:
+            a, b = max(0, b - need), min(len(x), a + need)
+        seg = np.asarray(x[a:b], np.float64)
+        if len(seg) < need:
+            return False
+        seg = seg * np.hanning(len(seg))
+        nfft = 4 * (1 << int(np.ceil(np.log2(len(seg)))))
+        S = np.abs(np.fft.rfft(seg, nfft))
+        fr = np.fft.rfftfreq(nfft, 1 / sr)
+
+        def bp(f):
+            i = (fr > 0.97 * f) & (fr < 1.03 * f)
+            return float(S[i].max()) if i.any() else 0.0
+
+        marker = sum(bp(k * g_med) for k in range(1, 4 * div + 1) if k % div != 0)
+        base = sum(bp(k * f_med) for k in range(1, 5)) + 1e-9
+        return marker >= 0.15 * base
+
+    def _fix_low_register(self, x, normal, thred):
+        hr = self.high_register
+        gate = float(hr["low_gate"])
+        CEIL = float(hr["low_ceil"])
+        SMAX = float(hr["low_stock_max"])
+        n = len(normal)
+        nv = normal > 0
+        if not (np.any(~nv) or np.any(nv & (normal < SMAX))):
+            return normal
+        g2 = self._slow_guide(x, n, thred, 0.5)
+        g2 = np.where(g2 < CEIL, g2, 0.0)
+        g4 = self._slow_guide(x, n, thred, 0.25)
+        g4 = np.where(g4 < CEIL, g4, 0.0)
+        dual = (g2 > 0) & (g4 > 0) & (self._cents(g2, g4) < gate)
+        solo = (~dual) & (g2 <= 0) & (g4 > 0) & (g4 < float(hr["low_solo_max"]))
+        gs = np.where(dual, np.sqrt(np.maximum(g2, 1e-12) * np.maximum(g4, 1e-12)), 0.0)
+        gs = np.where(solo, g4, gs)
+        out = normal.copy()
+        # ---- voiced frames: octave-class repair (dual evidence only) ----
+        g = np.where(dual, gs, 0.0)
+        exam_v = nv & (normal < SMAX)
+        agree = exam_v & (self._cents(normal, g) < gate)
+        rem = exam_v & (g > 0) & ~agree
+        dbl = rem & (self._cents(2.0 * normal, g) < gate) & (2.0 * normal < CEIL)
+        halve = rem & ~dbl & (self._cents(normal / 2.0, g) < gate)
+        third = rem & ~dbl & ~halve & (self._cents(normal / 3.0, g) < gate)
+        quart = rem & ~dbl & ~halve & ~third & (self._cents(normal / 4.0, g) < gate)
+        for mask, div in ((halve, 2), (third, 3), (quart, 4)):
+            for i0, i1 in _contiguous_runs(mask):
+                med = float(np.median(normal[i0:i1]))
+                if not self._comb_contrast(x, i0, i1, med / div, med, div):
+                    mask[i0:i1] = False
+        replace = (
+            rem
+            & ~dbl
+            & ~halve
+            & ~third
+            & ~quart
+            & (g <= float(hr["low_replace_max"]))
+            & self._guide_stable(g)
+        )
+        # ---- unvoiced frames: verified fill (dual or sub-65Hz solo) ----
+        stab = self._guide_stable(gs)
+        rms = _frame_rms(x, n, self.hop_size)
+        anchor_ok = int(np.count_nonzero(nv)) >= 20
+        if anchor_ok:
+            lvl = float(np.median(rms[nv])) * 10 ** (
+                float(hr["low_fill_rms_db"]) / 20.0
+            )
+            min_run = int(hr["low_fill_min_run"])
+        else:
+            lvl = max(1e-4, float(np.percentile(rms, 95)) * 10 ** (-25.0 / 20.0))
+            min_run = int(hr["low_fill_min_run_anchorless"])
+        cand = (~nv) & (gs > 0) & stab & (rms >= lvl)
+        fill = np.zeros(n, bool)
+        for i0, i1 in _contiguous_runs(cand):
+            if i1 - i0 < min_run:
+                continue
+            if self._comb_abs(x, i0, i1, float(np.median(gs[i0:i1]))) >= float(
+                hr["low_comb_abs"]
+            ):
+                fill[i0:i1] = True
+        out[dbl] = 2.0 * normal[dbl]
+        out[halve] = normal[halve] / 2.0
+        out[third] = normal[third] / 3.0
+        out[quart] = normal[quart] / 4.0
+        out[replace] = g[replace]
+        out[fill] = gs[fill]
+        return out
+
 
 class CREPE:
     def __init__(self, device, sample_rate=16000, hop_size=160):
@@ -204,6 +377,7 @@ class CREPE:
 
     def get_f0(self, x, f0_min=50, f0_max=1100, p_len=None, model="full"):
         import torchcrepe
+
         if p_len is None:
             p_len = x.shape[0] // self.hop_size
 
@@ -234,6 +408,7 @@ class CREPE:
 class FCPE:
     def __init__(self, device, sample_rate=16000, hop_size=160):
         from torchfcpe import spawn_infer_model_from_pt
+
         self.device = device
         self.sample_rate = sample_rate
         self.hop_size = hop_size

@@ -15,7 +15,9 @@
   "rmvpe_high_register": {
     "enabled": true,
     "mode": "true_pitch",
-    "f0_ceil": 2000
+    "f0_ceil": 2000,
+    "guide_max_factor": 4,
+    "low_enabled": false
   },
   "realtime": {
     "input_device": "",
