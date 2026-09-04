@@ -224,6 +224,13 @@ class RMVPE:
             target_sr=int(round(factor * self.sample_rate)),
             res_type="soxr_vhq",
         )
+        # Speed-up guides (factor < 1) shorten the audio; on a short slice the
+        # result can fall below rmvpe's minimum input length and crash its mel
+        # padding. Zero-pad to a safe floor - the frame mapping below only
+        # indexes the real content, so the silent tail is never read.
+        min_len = 8192
+        if len(y2) < min_len:
+            y2 = np.pad(y2, (0, min_len - len(y2)))
         f0h = self.model.infer_from_audio(y2, thred=thred)
         pos = np.arange(n_target) * float(factor)
         j0 = np.minimum(np.floor(pos).astype(int), len(f0h) - 1)
