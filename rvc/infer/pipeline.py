@@ -11,7 +11,14 @@ from torch import Tensor
 now_dir = os.getcwd()
 sys.path.append(now_dir)
 
-from rvc.lib.predictors.f0 import CREPE, FCPE, RMVPE
+from rvc.lib.predictors.f0 import (
+    CREPE,
+    FCPE,
+    PYIN,
+    RMVPE,
+    combine_hybrid_f0,
+    parse_hybrid_method,
+)
 
 import logging
 
@@ -195,29 +202,7 @@ class Pipeline:
         self.device = config.device
         self.autotune = Autotune()
 
-    def get_f0(
-        self,
-        x,
-        p_len,
-        f0_method: str = "rmvpe",
-        pitch: int = 0,
-        f0_autotune: bool = False,
-        f0_autotune_strength: float = 1.0,
-        proposed_pitch: bool = False,
-        proposed_pitch_threshold: float = 155.0,
-    ):
-        """
-        Estimates the fundamental frequency (F0) of a given audio signal using various methods.
-
-        Args:
-            x: The input audio signal as a NumPy array.
-            p_len: Desired length of the F0 output.
-            pitch: Key to adjust the pitch of the F0 contour.
-            f0_method: Method to use for F0 estimation (e.g., "crepe").
-            f0_autotune: Whether to apply autotune to the F0 contour.
-            proposed_pitch: whether to apply proposed pitch adjustment
-            proposed_pitch_threshold: target frequency, 155.0 for male, 255.0 for female
-        """
+    def _f0_single(self, x, p_len, f0_method):
         if f0_method == "crepe":
             model = CREPE(
                 device=self.device, sample_rate=self.sample_rate, hop_size=self.window
@@ -242,6 +227,46 @@ class Pipeline:
             )
             f0 = model.get_f0(x, p_len, filter_radius=0.006)
             del model
+        elif f0_method == "pyin":
+            model = PYIN(
+                device=self.device, sample_rate=self.sample_rate, hop_size=self.window
+            )
+            f0 = model.get_f0(x, p_len=p_len)  # NOT self.f0_min/self.f0_max
+            del model
+        else:
+            raise ValueError(f"Unknown f0 method: {f0_method!r}")
+        return f0
+
+    def get_f0(
+        self,
+        x,
+        p_len,
+        f0_method: str = "rmvpe",
+        pitch: int = 0,
+        f0_autotune: bool = False,
+        f0_autotune_strength: float = 1.0,
+        proposed_pitch: bool = False,
+        proposed_pitch_threshold: float = 155.0,
+    ):
+        """
+        Estimates the fundamental frequency (F0) of a given audio signal using various methods.
+
+        Args:
+            x: The input audio signal as a NumPy array.
+            p_len: Desired length of the F0 output.
+            pitch: Key to adjust the pitch of the F0 contour.
+            f0_method: Method to use for F0 estimation (e.g., "crepe").
+            f0_autotune: Whether to apply autotune to the F0 contour.
+            proposed_pitch: whether to apply proposed pitch adjustment
+            proposed_pitch_threshold: target frequency, 155.0 for male, 255.0 for female
+        """
+        hybrid = parse_hybrid_method(f0_method)
+        if hybrid is None:
+            f0 = self._f0_single(x, p_len, f0_method)
+        else:
+            f0 = combine_hybrid_f0(
+                [self._f0_single(x, p_len, m) for m in hybrid], hybrid, p_len=p_len
+            )
 
         # f0 adjustments
         if f0_autotune is True:

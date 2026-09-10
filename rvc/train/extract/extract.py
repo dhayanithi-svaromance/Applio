@@ -16,7 +16,13 @@ sys.path.append(os.path.join(now_dir))
 # Zluda hijack
 import rvc.lib.zluda
 from rvc.configs.config import Config
-from rvc.lib.predictors.f0 import CREPE, FCPE, RMVPE, load_high_register_settings
+from rvc.lib.predictors.f0 import (
+    CREPE,
+    FCPE,
+    PYIN,
+    RMVPE,
+    load_high_register_settings,
+)
 from rvc.lib.utils import load_audio_16k, load_embedding
 from rvc.train.extract.preparing_files import generate_config, generate_filelist
 
@@ -57,6 +63,15 @@ class FeatureInput:
             self.model = FCPE(
                 device=self.device, sample_rate=self.sample_rate, hop_size=self.hop_size
             )
+        elif f0_method == "pyin":
+            # Classical CPU tracker; the device is pinned to cpu whatever the
+            # box has. Knobs come from the optional "pyin" section of
+            # assets/config.json (30-4200 Hz, 48 kHz analysis, 128 ms frames,
+            # CMND-min <= 0.2 voicing gate). Labels are the gated true pitch;
+            # there is no fold mode to pin.
+            self.model = PYIN(
+                device="cpu", sample_rate=self.sample_rate, hop_size=self.hop_size
+            )
         self.f0_method = f0_method
 
     def compute_f0(self, x, p_len=None):
@@ -68,6 +83,8 @@ class FeatureInput:
             f0 = self.model.get_f0(x, filter_radius=0.03)
         elif self.f0_method == "fcpe":
             f0 = self.model.get_f0(x, p_len, filter_radius=0.006)
+        elif self.f0_method == "pyin":
+            f0 = self.model.get_f0(x, p_len=p_len)
         return f0
 
     def coarse_f0(self, f0):
@@ -107,7 +124,102 @@ def process_files(files, f0_method, device, threads):
             pbar.update(1)
 
 
+# CPU-only trackers never touch a GPU: instead of one process per device they
+# fan out across cores, one single-threaded worker per core.
+CPU_F0_METHODS = ("pyin",)
+THREAD_ENV_VARS = (
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "NUMBA_NUM_THREADS",
+)
+_cpu_feature_input = None
+
+
+def _init_cpu_worker(f0_method):
+    # Runs once per worker process. With the "spawn" start method the worker
+    # re-imports this module with the pinned environment already in place.
+    global _cpu_feature_input
+    torch.set_num_threads(1)
+    _cpu_feature_input = FeatureInput(f0_method=f0_method, device="cpu")
+
+
+def _process_file_cpu(file_info):
+    # process_file keeps its own per-file try/except (a corrupt wav must not
+    # kill an 8 h run); success is judged by the outputs it leaves behind.
+    _cpu_feature_input.process_file(file_info)
+    _, opt_path_coarse, opt_path_full, _ = file_info
+    return os.path.exists(opt_path_coarse) and os.path.exists(opt_path_full)
+
+
+def _usable_cpu_count():
+    # honour cgroup / affinity limits where the OS exposes them
+    try:
+        return len(os.sched_getaffinity(0)) or 1
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
+def cpu_worker_count(threads, n_files):
+    n = max(1, min(int(threads), n_files, _usable_cpu_count()))
+    try:
+        # every spawned worker re-imports torch (~0.6 GB RSS measured, ~0.8 GB
+        # with a 3 s slice in flight): budget 1.25 GB per worker and keep
+        # ~2 GB for the OS and the Gradio/torch parent process
+        ram_gb = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**30
+        n = max(1, min(n, int((ram_gb - 2.0) // 1.25)))
+    except (AttributeError, ValueError, OSError):
+        pass  # Windows: no sysconf
+    return n
+
+
+def run_pitch_extraction_cpu(files, f0_method, threads):
+    n_workers = cpu_worker_count(threads, len(files))
+    print(
+        f"Starting pitch extraction on cpu using {f0_method} ({n_workers} processes)..."
+    )
+    start_time = time.time()
+    pinned = {v: "1" for v in THREAD_ENV_VARS}
+    # hide the GPU from the workers: Config() at import would otherwise open
+    # one CUDA/HIP context per process ("-1" = no devices on every platform)
+    pinned["CUDA_VISIBLE_DEVICES"] = "-1"
+    pinned["HIP_VISIBLE_DEVICES"] = "-1"
+    pinned["ROCR_VISIBLE_DEVICES"] = "-1"
+    saved = {v: os.environ.get(v) for v in pinned}
+    os.environ.update(pinned)  # inherited by the spawned workers at import
+    failures = 0
+    try:
+        with concurrent.futures.ProcessPoolExecutor(
+            max_workers=n_workers,
+            initializer=_init_cpu_worker,
+            initargs=(f0_method,),
+        ) as executor:
+            with tqdm.tqdm(total=len(files), leave=True) as pbar:
+                # chunksize 1: each slice is seconds of work, so per-task IPC
+                # is negligible and small datasets still fill every worker
+                for ok in executor.map(_process_file_cpu, files, chunksize=1):
+                    failures += not ok
+                    pbar.update(1)
+    finally:
+        for v, old in saved.items():
+            if old is None:
+                os.environ.pop(v, None)
+            else:
+                os.environ[v] = old
+    print(f"Pitch extraction completed in {time.time() - start_time:.2f} seconds.")
+    if failures:
+        print(
+            f"{failures} of {len(files)} files failed {f0_method} pitch extraction; "
+            "see the errors above."
+        )
+        if failures == len(files):
+            sys.exit(1)
+
+
 def run_pitch_extraction(files, devices, f0_method, threads):
+    if f0_method in CPU_F0_METHODS:
+        return run_pitch_extraction_cpu(files, f0_method, threads)
     devices_str = ", ".join(devices)
     print(f"Starting pitch extraction on {devices_str} using {f0_method}...")
     start_time = time.time()

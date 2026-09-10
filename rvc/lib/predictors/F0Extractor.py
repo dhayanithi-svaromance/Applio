@@ -10,6 +10,7 @@ import os
 
 # from tools.anyf0.rmvpe import RMVPE
 from rvc.lib.predictors.RMVPE import RMVPE0Predictor
+from rvc.lib.predictors.f0 import PYIN
 from rvc.configs.config import Config
 
 config = Config()
@@ -82,6 +83,8 @@ class F0Extractor:
                 # hop_length=80
             )
             f0 = model_rmvpe.infer_from_audio(self.wav16k, thred=0.03)
+        elif method == "pyin":
+            f0 = PYIN(device="cpu", sample_rate=16000, hop_size=160).get_f0(self.wav16k)
 
         else:
             raise ValueError(f"Unknown method: {self.method}")

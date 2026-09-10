@@ -1108,12 +1108,18 @@ def inference_tab():
                     label=i18n("Pitch extraction algorithm"),
                     info=i18n(
                         "Pitch extraction algorithm to use for the audio conversion. The default algorithm is rmvpe, which is recommended for most cases."
+                    )
+                    + " "
+                    + i18n(
+                        "pyin runs on the CPU and is slow on long files; hybrid[rmvpe+pyin] combines rmvpe transitions with pyin's low register."
                     ),
                     choices=[
                         "crepe",
                         "crepe-tiny",
                         "rmvpe",
                         "fcpe",
+                        "pyin",
+                        "hybrid[rmvpe+pyin]",
                     ],
                     value="rmvpe",
                     interactive=True,
@@ -1761,12 +1767,18 @@ def inference_tab():
                     label=i18n("Pitch extraction algorithm"),
                     info=i18n(
                         "Pitch extraction algorithm to use for the audio conversion. The default algorithm is rmvpe, which is recommended for most cases."
+                    )
+                    + " "
+                    + i18n(
+                        "pyin runs on the CPU and is slow on long files; hybrid[rmvpe+pyin] combines rmvpe transitions with pyin's low register."
                     ),
                     choices=[
                         "crepe",
                         "crepe-tiny",
                         "rmvpe",
                         "fcpe",
+                        "pyin",
+                        "hybrid[rmvpe+pyin]",
                     ],
                     value="rmvpe",
                     interactive=True,

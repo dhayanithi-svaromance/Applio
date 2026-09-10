@@ -753,14 +753,16 @@ def _infer_opts(func):
                     "crepe-tiny",
                     "rmvpe",
                     "fcpe",
+                    "pyin",
                     "hybrid[crepe+rmvpe]",
                     "hybrid[crepe+fcpe]",
                     "hybrid[rmvpe+fcpe]",
                     "hybrid[crepe+rmvpe+fcpe]",
+                    "hybrid[rmvpe+pyin]",
                 ]
             ),
             default="rmvpe",
-            help="Choose the pitch extraction algorithm.",
+            help="Choose the pitch extraction algorithm. pyin is CPU-only and range-agnostic (C1-C8), ~1.6x realtime.",
         ),
         click.option(
             "--split-audio",
@@ -1096,12 +1098,15 @@ def preprocess(**kwargs):
 @click.option("--model-name", required=True, help="Name of the model.")
 @click.option(
     "--f0-method",
-    type=click.Choice(["crepe", "crepe-tiny", "rmvpe", "fcpe"]),
+    type=click.Choice(["crepe", "crepe-tiny", "rmvpe", "fcpe", "pyin"]),
     default="rmvpe",
-    help="Pitch extraction method.",
+    help="Pitch extraction method. pyin runs on the CPU, one worker per core (see --cpu-cores).",
 )
 @click.option(
-    "--cpu-cores", type=click.IntRange(1, 64), default=None, help="Number of CPU cores."
+    "--cpu-cores",
+    type=click.IntRange(1, 64),
+    default=None,
+    help="Number of CPU cores (default 1; for pyin, all cores).",
 )
 @click.option("--gpu", type=str, default="-", help="GPU device to use (e.g. '0').")
 @click.option(
@@ -1141,7 +1146,12 @@ def preprocess(**kwargs):
 def extract(**kwargs):
     """Extract features from a preprocessed dataset."""
     kwargs["sample_rate"] = int(kwargs["sample_rate"])
-    kwargs["cpu_cores"] = kwargs.get("cpu_cores") or 1
+    # pyin's pitch pass fans out one process per core, so the CLI default is
+    # every core; for the GPU methods cpu_cores only trims embedding threads
+    # and the historical default of 1 is kept.
+    kwargs["cpu_cores"] = kwargs.get("cpu_cores") or (
+        (os.cpu_count() or 1) if kwargs["f0_method"] == "pyin" else 1
+    )
     result = run_extract_script(
         model_name=kwargs["model_name"],
         f0_method=kwargs["f0_method"],

@@ -402,5 +402,7 @@
     "Warming up... ({} blocks remaining)": "Warming up... ({} blocks remaining)",
     "You can also use a custom path.": "You can also use a custom path.",
     "[Support](https://discord.gg/wY7gmqTyEV) — [GitHub](https://github.com/IAHispano/Applio)": "[Support](https://discord.gg/wY7gmqTyEV) — [GitHub](https://github.com/IAHispano/Applio)",
+    "pyin runs on the CPU and is slow on long files; hybrid[rmvpe+pyin] combines rmvpe transitions with pyin's low register.": "pyin runs on the CPU and is slow on long files; hybrid[rmvpe+pyin] combines rmvpe transitions with pyin's low register.",
+    "pyin: CPU only, uses the selected CPU Cores; about 1.6x realtime per core, scaling sub-linearly beyond ~8 cores.": "pyin: CPU only, uses the selected CPU Cores; about 1.6x realtime per core, scaling sub-linearly beyond ~8 cores.",
     "true_pitch writes the real pitch, capped at the F0 ceiling. fold only repairs wrong-octave frames using half-pitch drives; use it with models trained on uncorrected labels to keep their timbre.": "true_pitch writes the real pitch, capped at the F0 ceiling. fold only repairs wrong-octave frames using half-pitch drives; use it with models trained on uncorrected labels to keep their timbre."
 }

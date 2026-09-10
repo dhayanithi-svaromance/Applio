@@ -300,6 +300,8 @@ def tts_tab():
                     "crepe-tiny",
                     "rmvpe",
                     "fcpe",
+                    "pyin",
+                    "hybrid[rmvpe+pyin]",
                 ],
                 value="rmvpe",
                 interactive=True,

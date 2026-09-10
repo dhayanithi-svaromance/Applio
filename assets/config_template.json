@@ -19,6 +19,17 @@
     "guide_max_factor": 4,
     "low_enabled": false
   },
+  "pyin": {
+    "fmin": 30.0,
+    "fmax": 4200.0,
+    "frame_ms": 128.0,
+    "upsample": 3,
+    "aperiodicity_max": 0.2,
+    "resolution": 0.1,
+    "chunk_seconds": 30.0,
+    "min_rms_rel_db": -45.0,
+    "min_rms_db": -60.0
+  },
   "realtime": {
     "input_device": "",
     "output_device": "",

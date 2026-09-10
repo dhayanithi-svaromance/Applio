@@ -544,11 +544,16 @@ def train_tab():
                 label=i18n("Pitch extraction algorithm"),
                 info=i18n(
                     "Pitch extraction algorithm to use for the audio conversion. The default algorithm is rmvpe, which is recommended for most cases."
+                )
+                + " "
+                + i18n(
+                    "pyin: CPU only, uses the selected CPU Cores; about 1.6x realtime per core, scaling sub-linearly beyond ~8 cores."
                 ),
                 choices=[
                     "crepe",
                     "crepe-tiny",
                     "rmvpe",
+                    "pyin",
                     # "fcpe"
                 ],
                 value="rmvpe",
